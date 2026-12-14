@@ -408,7 +408,7 @@ async fn provider_error(response: reqwest::Response) -> AiError {
 }
 
 /// What a request has to look like before anything is sent.
-fn validate(request: &ChatRequest) -> Result<(), AiError> {
+pub(crate) fn validate(request: &ChatRequest) -> Result<(), AiError> {
     if request.messages.is_empty() {
         return Err(AiError::BadRequest(
             "the request has no messages".to_owned(),

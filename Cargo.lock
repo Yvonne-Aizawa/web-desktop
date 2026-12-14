@@ -376,6 +376,8 @@ name = "chat"
 version = "0.1.0"
 dependencies = [
  "app-sdk",
+ "gloo-net 0.7.0",
+ "gloo-timers",
  "js-sys",
  "leptos",
  "serde",
@@ -2228,6 +2230,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "shared",
+ "siwc",
  "tokio",
  "tokio-util",
  "tower-cookies",
@@ -2343,6 +2346,20 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "siwc"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e123ab22d4e7fcd5a26eb96c92f9961f6eee3c20fd8770d9daeacdf2fd7801"
+dependencies = [
+ "ring",
+ "rustls",
+ "serde_core",
+ "serde_json",
+ "webpki-roots",
+ "zeroize",
+]
 
 [[package]]
 name = "slab"

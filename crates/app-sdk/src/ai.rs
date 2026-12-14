@@ -139,6 +139,33 @@ pub struct Streamed {
 pub async fn chat_stream<F>(
     request: &ChatRequest,
     signal: Option<&web_sys::AbortSignal>,
+    on_delta: F,
+) -> Result<Streamed, String>
+where
+    F: FnMut(&str),
+{
+    chat_stream_with(Provider::Configured, request, signal, on_delta).await
+}
+
+#[cfg(feature = "ai-stream")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    Configured,
+    ChatGpt,
+}
+
+#[cfg(feature = "ai-stream")]
+#[derive(serde::Deserialize)]
+struct PlanError {
+    error: String,
+}
+
+/// Choose the billing source explicitly. Never retry with another provider.
+#[cfg(feature = "ai-stream")]
+pub async fn chat_stream_with<F>(
+    provider: Provider,
+    request: &ChatRequest,
+    signal: Option<&web_sys::AbortSignal>,
     mut on_delta: F,
 ) -> Result<Streamed, String>
 where
@@ -153,10 +180,13 @@ where
     let mut request = request.clone();
     request.stream = true;
 
-    let outgoing = Request::post(API_AI_CHAT)
-        .abort_signal(signal)
-        .json(&request)
-        .map_err(|err| format!("could not build the request: {err}"))?;
+    let outgoing = Request::post(match provider {
+        Provider::Configured => API_AI_CHAT,
+        Provider::ChatGpt => "/api/chatgpt/chat",
+    })
+    .abort_signal(signal)
+    .json(&request)
+    .map_err(|err| format!("could not build the request: {err}"))?;
 
     let response = match outgoing.send().await {
         Ok(response) => response,
@@ -200,6 +230,9 @@ where
         };
 
         if field(&paid, "done").and_then(|done| done.as_bool()) == Some(true) {
+            if provider == Provider::ChatGpt {
+                return Err("ChatGPT disconnected before completing the response".into());
+            }
             break;
         }
         let value = field(&paid, "value").unwrap_or(JsValue::NULL);
@@ -212,6 +245,11 @@ where
             if payload.trim() == "[DONE]" {
                 finished = true;
                 break;
+            }
+            if provider == Provider::ChatGpt {
+                if let Ok(error) = serde_json::from_str::<PlanError>(&payload) {
+                    return Err(error.error);
+                }
             }
             let Ok(frame) = serde_json::from_str::<ChatChunk>(&payload) else {
                 continue;

@@ -9,6 +9,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+gloo-net = { version = "0.7", default-features = false, features = ["http","json"] }
+gloo-timers = { version = "0.4", features = ["futures"] }
 # `ai-stream` is the point of the app: a conversation, through the server, with the
 # answer arriving as it is written and a Stop button that aborts it. `fs` is how the
 # conversation is kept: one JSON file per chat, in the same sandbox Files browses.

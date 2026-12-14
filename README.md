@@ -531,6 +531,59 @@ and both would blunt the checks above, so they live in a second module with a di
 (and much smaller) policy problem. Settings tells the two apart — they are separate
 panes, because they are separate decisions.
 
+### Continue with ChatGPT on a personal installation
+
+The served Chat app supports a ChatGPT plan alongside the existing API-key
+provider. The plan integration is opt-in. It uses the independent
+[siwc Rust client](https://crates.io/crates/siwc) for browser sign-in, account
+registration, consent, token refresh and streamed Responses API requests.
+OpenAI determines eligibility and model availability.
+
+Use this only on a private, single-user machine or personal VM. Everyone with
+access to this desktop, including any installed app, can use the connected
+account's allowance. Install only trusted apps. Keep the desktop on loopback,
+use the existing desktop password protection on shared networks and never
+publish these routes behind a public proxy.
+
+From the repository root, build the desktop and Chat using the prerequisites
+above. Run these commands on the machine hosting the server.
+
+```sh
+(cd crates/client && trunk build --release)
+cargo xtask build-app crates/apps/chat
+export WEB_DESKTOP_CHATGPT_DIR="$HOME/.local/share/web-desktop-chatgpt"
+mkdir -p -m 700 "$WEB_DESKTOP_CHATGPT_DIR"
+WEB_DESKTOP_ADDR=127.0.0.1:18080 cargo run --locked -p server
+```
+
+Choose an existing, private absolute directory outside Files, apps and the
+client bundle. It holds the stable host ID, registration and **unencrypted
+OAuth credentials** in owner-only files on Unix. Protect the directory and
+backups, use one per host, and keep it across restarts. Never put it in Git or
+copy it to another host. Leave the variable unset to disable the integration.
+
+For a personal VM, run this on the computer with your browser and leave it
+connected. Replace `user@host` with your SSH destination.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:18080 -L 127.0.0.1:53124:127.0.0.1:53124 user@host
+```
+
+Open `http://127.0.0.1:18080` on your computer. In Chat, select **Continue
+with ChatGPT**, approve plan access in the new tab within five minutes and
+check the displayed account when you return. Port 53124 is used only for the
+loopback sign-in flow. If you close the tab early, wait for the attempt to
+expire before retrying. Use **Refresh** to reload account and model information.
+**Sign out** ends the local session and requests revocation. Remove the app in
+ChatGPT settings if revocation could not be confirmed.
+
+Keep `WEB_DESKTOP_AI_URL`, `WEB_DESKTOP_AI_KEY` and your model settings to
+also offer **API key / configured server**. Choose the provider before sending.
+Switching sends the current conversation history to that provider on the next
+turn. Start a new chat to keep histories separate. Plan requests use
+`store: false`, and the usual local chat history rules still apply. The
+server never retries an unsuccessful plan request using your API key.
+
 ### Talking to a chat model
 
 A chat app needs two things a browser cannot give it: the provider's key, which must

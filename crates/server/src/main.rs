@@ -71,6 +71,7 @@
 //!                     provider's documented set.
 
 mod ai;
+mod chatgpt;
 mod apps;
 mod auth;
 mod fs;
@@ -273,6 +274,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    let plan = chatgpt::router(addr, fs_root.as_ref(), &apps_dir, &resolve_dist())?;
     let state = Arc::new(AppState {
         started: Instant::now(),
         catalog,
@@ -291,6 +293,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(API_CATALOG, get(catalog_handler))
         .merge(fs::router())
         .merge(ai::router())
+        .merge(plan)
         .merge(images::router())
         // The proxy makes outbound requests on this machine's behalf, so it gets the
         // same cross-site guard the file API has: a random page must not be able to

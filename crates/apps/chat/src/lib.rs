@@ -19,7 +19,7 @@
 //! read, and it is what makes Stop immediate rather than "after the next word". The
 //! conversation is saved after every turn, a partial one included.
 
-use app_sdk::ai::{AiInfo, ChatMessage, ChatRequest, ChatRole, Usage};
+use app_sdk::ai::{AiInfo, ChatMessage, ChatRequest, ChatRole, Provider, Usage};
 use app_sdk::fs::{self, EntryKind};
 use app_sdk::prelude::*;
 use leptos::html::{Div, Textarea};
@@ -79,6 +79,10 @@ enum Phase {
 #[derive(Clone, Copy)]
 struct State {
     info: RwSignal<AiInfo>,
+    configured: RwSignal<AiInfo>,
+    provider: RwSignal<Provider>,
+    plan: RwSignal<Option<Plan>>,
+    refreshing: RwSignal<bool>,
     model: RwSignal<String>,
     messages: RwSignal<Vec<ChatMessage>>,
     phase: RwSignal<Phase>,
@@ -328,7 +332,10 @@ async fn commit(
 /// The user's message is on screen before the request goes out, so a slow or refused
 /// answer never looks like a message that was lost.
 fn send(state: State, ctx: Context, composer: NodeRef<Textarea>) {
-    if state.phase.get_untracked() == Phase::Waiting || !state.info.get_untracked().enabled() {
+    if state.refreshing.get_untracked()
+        || state.phase.get_untracked() == Phase::Waiting
+        || !state.info.get_untracked().enabled()
+    {
         return;
     }
     let asked = composer
@@ -371,8 +378,9 @@ fn send(state: State, ctx: Context, composer: NodeRef<Textarea>) {
     let attempt = state.attempt.get_untracked().wrapping_add(1);
     state.attempt.set(attempt);
 
+    let provider = state.provider.get_untracked();
     spawn_local(async move {
-        let outcome = app_sdk::ai::chat_stream(&request, signal.as_ref(), |delta| {
+        let outcome = app_sdk::ai::chat_stream_with(provider, &request, signal.as_ref(), |delta| {
             // A late delta from an abandoned request has nowhere to go.
             if state.attempt.get_untracked() == attempt {
                 state.streaming.update(|answer| answer.push_str(delta));
@@ -455,7 +463,7 @@ fn open_saved(state: State, path: String) {
         };
         match serde_json::from_str::<Saved>(&text) {
             Ok(saved) => {
-                if !saved.model.is_empty() {
+                if state.info.get_untracked().models.contains(&saved.model) {
                     state.model.set(saved.model.clone());
                 }
                 state.started.set(saved.updated);
@@ -548,11 +556,108 @@ const STYLES: &str = "
 .chat-tokens { font-size: 10.5px; opacity: .5; font-family: ui-monospace, monospace; margin-left: auto; }
 ";
 
+#[derive(Clone, Deserialize)]
+struct Plan {
+    pending: bool,
+    account: Option<String>,
+    models: Vec<String>,
+    error: Option<String>,
+}
+
+fn choose(state: State, provider: Provider) {
+    let info = match provider {
+        Provider::Configured => state.configured.get_untracked(),
+        Provider::ChatGpt => {
+            let models = state
+                .plan
+                .get_untracked()
+                .map(|p| p.models)
+                .unwrap_or_default();
+            AiInfo {
+                default_model: models.first().cloned().unwrap_or_default(),
+                models,
+            }
+        }
+    };
+    state.provider.set(provider);
+    state.model.set(info.default_model.clone());
+    state.info.set(info);
+}
+
+// Login runs in a separate tab. Only poll while a browser callback is pending.
+fn refresh_plan(state: State, login: bool, logout: bool) {
+    use gloo_net::http::Request;
+    use gloo_timers::future::TimeoutFuture;
+    state.refreshing.set(true);
+    spawn_local(async move {
+        if logout {
+            if !Request::post("/api/chatgpt/logout")
+                .send()
+                .await
+                .is_ok_and(|r| r.ok())
+            {
+                state
+                    .notice
+                    .try_set(Some("ChatGPT sign-out failed. Try again.".into()));
+                state.refreshing.try_set(false);
+                return;
+            }
+        }
+        if login {
+            TimeoutFuture::new(900).await;
+        }
+        loop {
+            if state.plan.is_disposed() {
+                return;
+            }
+            let response = Request::post("/api/chatgpt/status").send().await;
+            let plan = match response {
+                Ok(r) if r.ok() => r.json::<Plan>().await.ok(),
+                Ok(r) if matches!(r.status(), 404 | 405) => break,
+                _ => None,
+            };
+            if state.plan.is_disposed() {
+                return;
+            }
+            let Some(plan) = plan else {
+                state.notice.set(Some(
+                    "Unable to read ChatGPT status. Try refreshing.".into(),
+                ));
+                break;
+            };
+            if plan.pending {
+                TimeoutFuture::new(1500).await;
+                continue;
+            }
+            let available = !plan.models.is_empty();
+            state.plan.set(Some(plan));
+            if (available && (login || !state.configured.get_untracked().enabled()))
+                || state.provider.get_untracked() == Provider::ChatGpt
+            {
+                choose(
+                    state,
+                    if logout {
+                        Provider::Configured
+                    } else {
+                        Provider::ChatGpt
+                    },
+                );
+            }
+            break;
+        }
+        state.refreshing.try_set(false);
+    });
+}
+
 app_sdk::app! {
     fn chat(ctx: Context) -> impl IntoView {
         let theme = ctx.theme();
 
         let state = State {
+            configured: RwSignal::new(AiInfo::default()),
+            provider: RwSignal::new(Provider::Configured),
+            plan: RwSignal::new(None),
+            refreshing: RwSignal::new(false),
             info: RwSignal::new(AiInfo::default()),
             model: RwSignal::new(String::new()),
             messages: RwSignal::new(Vec::new()),
@@ -586,10 +691,12 @@ app_sdk::app! {
                         if !found.default_model.is_empty() {
                             state.model.set(found.default_model.clone());
                         }
+                        state.configured.set(found.clone());
                         state.info.set(found);
                     }
                     Err(err) => state.notice.set(Some(err)),
                 }
+                refresh_plan(state, false, false);
                 match load_index().await {
                     Ok(found) => state.entries.set(found),
                     Err(err) => state
@@ -610,7 +717,7 @@ app_sdk::app! {
             }
         });
 
-        let ready = move || state.info.get().enabled();
+        let ready = move || state.info.get().enabled() && !state.refreshing.get();
         let text_colour = theme.text.clone();
         let muted = theme.muted.clone();
         let stroke = theme.stroke.clone();
@@ -629,6 +736,36 @@ app_sdk::app! {
         view! {
             <style>{STYLES}</style>
             <div class="chat" style=format!("color:{text_colour};")>
+                <Show when=move || state.plan.get().is_some()>
+                    <div class="chat-head" style="flex-wrap:wrap;border:0;padding-bottom:0">
+                        <select class="chat-model" aria-label="Chat provider"
+                            disabled=move || state.refreshing.get() || state.phase.get()==Phase::Waiting
+                            on:change=move |ev| choose(state,if event_target_value(&ev)=="plan"{Provider::ChatGpt}else{Provider::Configured})>
+                            <option value="api" prop:selected=move || state.provider.get()==Provider::Configured>"API key / configured server"</option>
+                            <option value="plan" prop:selected=move || state.provider.get()==Provider::ChatGpt
+                                disabled=move || !state.plan.get().is_some_and(|p|!p.models.is_empty())>"ChatGPT plan"</option>
+                        </select>
+                        {move || state.plan.get().and_then(|p|p.account)}
+                        <Show when=move || state.plan.get().is_some_and(|p|p.models.is_empty())>
+                            <form method="post" target="_blank" action="/api/chatgpt/login"
+                                on:submit=move |_| refresh_plan(state,true,false)>
+                                <button class="chat-btn" disabled=move || state.refreshing.get() || state.phase.get()==Phase::Waiting>"Continue with ChatGPT"</button>
+                            </form>
+                        </Show>
+                        <Show when=move || state.plan.get().is_some_and(|p|p.account.is_some())>
+                            <button class="chat-btn" disabled=move || state.refreshing.get() || state.phase.get()==Phase::Waiting
+                                on:click=move |_| refresh_plan(state,false,true)>"Sign out"</button>
+                        </Show>
+                        <button class="chat-btn" disabled=move || state.refreshing.get() || state.phase.get()==Phase::Waiting
+                            on:click=move |_| refresh_plan(state,false,false)>
+                            {move || if state.refreshing.get(){"Checking…"}else{"Refresh"}}
+                        </button>
+                        <Show when=move || state.provider.get()==Provider::ChatGpt && state.info.get().enabled()>
+                            <small>"Using ChatGPT plan · "<a style="color:inherit" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">"Manage usage"</a></small>
+                        </Show>
+                        <small style="width:100%">{move || state.plan.get().and_then(|p|p.error).unwrap_or_else(||"ChatGPT plan requests use your allowance or credits. Switching providers sends the conversation to the selected provider on your next message.".into())}</small>
+                    </div>
+                </Show>
                 <div class="chat-head" style=format!("border-color:{stroke};")>
                     <select
                         class="chat-model"
@@ -814,9 +951,9 @@ app_sdk::app! {
                             {move || state.notice.get().map(|text| view! {
                                 <span class="chat-note">{text}</span>
                             })}
-                            <Show when=move || !ready()>
+                            <Show when=move || !ready() && !state.refreshing.get()>
                                 <span class="chat-note">
-                                    "Set WEB_DESKTOP_AI_URL (and WEB_DESKTOP_AI_KEY) on the server to enable this."
+                                    "Choose a connected provider or configure WEB_DESKTOP_AI_URL on the server."
                                 </span>
                             </Show>
                             {move || state.usage.get().map(|usage| view! {
